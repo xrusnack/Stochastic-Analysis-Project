@@ -1,0 +1,218 @@
+---
+title: "Stochastic Analysis of McDonald's Stock Data using Geometric Brownian Motion"
+author: "Karolína Rusnačková, Štěpán Řihák"
+output: 
+  html_document:
+    theme: cerulean
+    code_folding: hide
+    toc: yes
+    toc_float:
+      collapsed: true
+---
+
+```{css, echo=FALSE}
+body {
+  font-size: 17px;
+}
+
+pre {
+  font-size: 15px;
+}
+```
+
+```{r setup, include=FALSE}
+library("tidyverse")
+library("ggplot2")
+library("dplyr")
+library("nortest")
+
+options(warn = -1)
+```
+
+This project analyzes the historical stock price evolution of McDonald's stock data using historical daily market data over the past five years. The data can be downloaded from [Nasdaq](https://www.nasdaq.com/market-activity/stocks/mcd/historical?page=1&rows_per_page=10&timeline=y5).
+
+```{r}
+data <- read.csv(
+  "HistoricalData_mcdonalds.csv",
+  skip = 1,
+  header = FALSE
+)
+colnames(data) <- c("Date", "Close", "Volume", "Open", "High", "Low")
+
+data <- data %>%
+  mutate(
+    Date = as.Date(Date, format = "%m/%d/%Y"),
+    across(
+      c(`Close`, Open, High, Low),
+      ~ as.numeric(gsub("\\$", "", .))
+    )
+  ) %>%
+  arrange(Date)
+
+glimpse(data)
+```
+### Data Exploration
+
+The following chart illustrates the evolution of McDonald's closing stock price over the analyzed five-year period. The trend is generally increasing with some periods of higher volatility and sharp drops.
+
+```{r eda_plot, warning=FALSE, message=FALSE, dpi=600, fig.width=10, fig.height=6}
+ggplot(data, aes(x = Date, y = Close)) +
+  geom_line(color = "darkblue", linewidth = 0.8) +
+  geom_hline(yintercept = mean(data$Close), linetype = "dashed", color = "red") +
+  labs(
+    title = "McDonald's Closing Prices",
+    x = "Date",
+    y = "Price (USD)"
+  ) +
+  theme_minimal()
+```
+```{r}
+# Descriptive Statistics
+summary_stats <- data %>%
+  summarise(
+    Mean = mean(Close),
+    Variance = var(Close),
+    SD = sd(Close),
+    Min = min(Close),
+    Median = median(Close),
+    Max = max(Close)
+  )
+knitr::kable(summary_stats, caption = "Summary Statistics of McDonald's Closing Prices")
+```
+
+### Analysis
+In order to analyze the stochastic properties of the stock price process, we first compute logarithmic returns.
+```{r}
+data <- data %>%
+  mutate(log_return = c(NA, diff(log(Close))))
+
+ggplot(data, aes(x = Date, y = log_return)) +
+  geom_line(color = "steelblue") +
+  geom_hline(yintercept = mean(data$log_return, na.rm = TRUE),
+              linetype = "dashed", color = "red") +
+  labs(
+    title = "Log Returns of McDonald's Stock",
+    x = "Date",
+    y = "Log Return"
+  ) +
+  theme_minimal()
+```
+
+The empirical density displays a higher peak around the mean and heavier tails compared to the standard normal distribution. This suggests that the actual stock returns experience more frequent extreme values than the theoretical GBM model assumes. However, we will continue using the GBM model as a simple approximation of stock price behavior.
+```{r}
+ggplot(data, aes(x = log_return)) +
+  geom_histogram(aes(y = ..density..), bins = 50, fill = "lightblue") +
+  geom_density(color = "blue") +
+  stat_function(fun = dnorm,
+                args = list(
+                  mean = mean(data$log_return, na.rm = TRUE),
+                  sd = sd(data$log_return, na.rm = TRUE)
+                ),
+                color = "red") +
+  theme_minimal()
+```
+
+The normal Q-Q plot shows deviations at both ends and Lilliefors test rejects the hypothesis about the data normality. This indicates that the GBM model may not fully capture the frequency of the extreme price swings.
+```{r}
+qqnorm(na.omit(data$log_return))
+qqline(na.omit(data$log_return), col = "red")
+```
+```{r}
+lillie.test(na.omit(data$log_return))
+```
+
+The ACF plot shows that most autocorrelation coefficients lie within the 95% confidence bounds, although two lags slightly exceed these limits.
+```{r}
+acf(na.omit(data$log_return), 
+    main = "ACF of McDonald's Log Returns")
+```
+
+### Parameter Estimation
+We assume that the stock price follows Geometric Brownian Motion, described by the stochastic process
+
+$$X(t) = x_0 \exp \left\{ \left( r - \frac{1}{2}\sigma^2 \right)t + \sigma W(t) \right\}$$
+
+where $x_0$ is the initial condition, $r \in \mathbb{R}$ represents the drift, $\sigma > 0$ is the volatility of the stock, and $W(t)$ is a Wiener process.
+
+Model parameters are estimated using the method of moments applied to log returns. The drift parameter $r$ represents the average growth rate. The estimators are defined as
+
+$$\hat{r} = \frac{\bar{R}}{\Delta t} + \frac{S_{R}^{2}}{2\Delta t}, \quad \hat{\sigma}^{2} = \frac{S_{R}^{2}}{\Delta t}$$
+where  $\bar{R}$ denotes the sample mean of logarithmic returns, $S_{R}^{2}$ their sample variance, and $\Delta t$ is the time interval between time steps which we have set to $\frac{1}{252}$ as $252$ is the number of trading days in one year.
+
+Since the estimated drift is positive, the model suggests a long-term upward trend in the stock price during the observed period.
+```{r}
+log_ret <- na.omit(data$log_return)
+
+mu_hat <- mean(log_ret)
+sigma_hat <- sd(log_ret)
+
+dt <- 1/252
+r_hat <- mu_hat / dt + sigma_hat^2 / (2 * dt)
+sigma_est <- sigma_hat / sqrt(dt)
+```
+```{r}
+param_estimates <- data.frame(
+  initial_price = data$Close[1],
+  drift = r_hat,
+  volatility = sigma_est
+)
+
+knitr::kable(param_estimates, 
+             col.names = c("$S_0$", "$\\hat{r}$", "$\\hat{\\sigma}$"),
+             digits = 4)
+```
+
+### Simulation
+The simulated trajectories capture the general upward trend of the stock price. The actual trajectory remains within the simulated confidence interval, suggesting that the GBM model provides a reasonable first approximation of the stock price dynamics.
+```{r}
+gbm_sim <- function(S0, mu, sigma, T, N) {
+  dt <- T / N
+  W <- c(0, cumsum(rnorm(N, 0, sqrt(dt))))
+  t <- seq(0, T, length.out = N + 1)
+
+  S <- S0 * exp((mu - 0.5 * sigma^2) * t + sigma * W)
+  return(S)
+}
+```
+
+```{r}
+set.seed(123)
+n_sim <- 1000
+T <- nrow(data) / 252
+N <- nrow(data)
+
+sim <- replicate(
+  n_sim,
+  gbm_sim(data$Close[1], r_hat, sigma_est, T, N)
+)
+```
+
+```{r}
+path_mean <- apply(sim, 1, mean)
+path_ci <- apply(sim, 1, quantile, probs = c(0.025, 0.975))
+
+matplot(sim[, 1:200], type = "l", col = "gray90", lty = 1, lwd = 0.5,
+        xlab = "Time (Days)", ylab = "Price (USD)", 
+        main = "GBM Simulation vs. Actual Price")
+
+matlines(t(path_ci), col = "blue", lty = 1, lwd = 1.5)
+
+lines(path_mean, col = "red", lwd = 1.5)
+
+lines(data$Close, col = "black", lwd = 2)
+
+legend("topleft", 
+       legend = c("Simulated Paths", "Real Price", "Simulated Mean", "95% CI"),
+       col = c("gray90", "black", "red", "blue"), 
+       lty = 1, 
+       lwd = c(0.5, 2, 1.5, 1.5), 
+       cex = 0.8, 
+       bty = "n")
+```
+
+
+### Conclusion
+
+In this project, we analyzed the historical stock prices of McDonald’s using a Geometric Brownian Motion (GBM) model. 
+
+The results showed that log returns are not perfectly normally distributed and have heavier tails than predicted by the theoretical model. Using estimated drift and volatility parameters, we simulated multiple trajectories of GBM and compared them with the observed stock prices. Although the model cannot fully capture sudden market movements, it provides a useful approximation of the overall stock price behavior.
